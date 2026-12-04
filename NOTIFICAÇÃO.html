@@ -1,0 +1,140 @@
+-- SisAgravos — estrutura inicial do banco (Supabase / PostgreSQL)
+-- Execute no Supabase: SQL Editor → New query → cole este arquivo → Run.
+
+-- ============ Perfis dos profissionais ============
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  nome text not null default '',
+  email text not null default '',
+  unidade text not null default '',
+  cnes text not null default '',
+  categoria text not null default '',
+  created_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+
+drop policy if exists "perfil: ver o próprio" on public.profiles;
+create policy "perfil: ver o próprio" on public.profiles
+  for select using (auth.uid() = id);
+
+drop policy if exists "perfil: editar o próprio" on public.profiles;
+create policy "perfil: editar o próprio" on public.profiles
+  for update using (auth.uid() = id) with check (auth.uid() = id);
+
+-- Cria o perfil automaticamente no cadastro, a partir dos dados do formulário.
+create or replace function public.handle_new_user()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, email, nome, unidade, cnes, categoria)
+  values (
+    new.id,
+    new.email,
+    coalesce(new.raw_user_meta_data ->> 'nome', ''),
+    coalesce(new.raw_user_meta_data ->> 'unidade', ''),
+    coalesce(new.raw_user_meta_data ->> 'cnes', ''),
+    coalesce(new.raw_user_meta_data ->> 'categoria', '')
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ============ Notificações ============
+create table if not exists public.notificacoes (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+
+  -- Dados gerais
+  agravo text not null,
+  data_notificacao date not null default current_date,
+  uf text,
+  municipio text,
+  unidade text,
+  cnes text,
+  data_sintomas date,
+
+  -- Notificação individual
+  nome text not null,
+  data_nascimento date,
+  sexo text,
+  gestante text,
+  raca_cor text,
+  escolaridade text,
+  cns text,
+  nome_mae text,
+
+  -- Residência
+  uf_residencia text,
+  municipio_residencia text,
+  bairro text,
+  logradouro text,
+  numero text,
+  cep text,
+  telefone text,
+  zona text,
+
+  -- Investigação / conclusão
+  sinais text,
+  hospitalizacao text,
+  classificacao text,
+  criterio text,
+  evolucao text,
+  data_encerramento date,
+  observacoes text,
+
+  -- Notificador
+  notificador text,
+  funcao text
+);
+
+create index if not exists notificacoes_owner_idx on public.notificacoes (owner_id, created_at desc);
+
+alter table public.notificacoes enable row level security;
+
+-- Cada profissional vê e altera apenas as notificações que registrou.
+drop policy if exists "notificações: ver as próprias" on public.notificacoes;
+create policy "notificações: ver as próprias" on public.notificacoes
+  for select using (auth.uid() = owner_id);
+
+drop policy if exists "notificações: criar" on public.notificacoes;
+create policy "notificações: criar" on public.notificacoes
+  for insert with check (auth.uid() = owner_id);
+
+drop policy if exists "notificações: editar as próprias" on public.notificacoes;
+create policy "notificações: editar as próprias" on public.notificacoes
+  for update using (auth.uid() = owner_id) with check (auth.uid() = owner_id);
+
+drop policy if exists "notificações: excluir as próprias" on public.notificacoes;
+create policy "notificações: excluir as próprias" on public.notificacoes
+  for delete using (auth.uid() = owner_id);
+
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists notificacoes_updated_at on public.notificacoes;
+create trigger notificacoes_updated_at
+  before update on public.notificacoes
+  for each row execute function public.touch_updated_at();
+
+-- ============ Tempo real ============
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'notificacoes'
+  ) then
+    alter publication supabase_realtime add table public.notificacoes;
+  end if;
+end $$;
